@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 手寫數字辨識</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0"></script>
+
+<style>
+    * {
+        box-sizing: border-box;
+    }
+
+    body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: Arial, "Microsoft JhengHei", sans-serif;
+        background: linear-gradient(135deg, #111827, #1e293b);
+        color: white;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        padding: 20px;
+    }
+
+    .container {
+        width: 100%;
+        max-width: 850px;
+        background: rgba(255,255,255,0.08);
+        backdrop-filter: blur(15px);
+        border: 1px solid rgba(255,255,255,0.15);
+        border-radius: 25px;
+        padding: 30px;
+        box-shadow: 0 20px 60px rgba(0,0,0,0.4);
+    }
+
+    h1 {
+        text-align: center;
+        margin-top: 0;
+        font-size: 32px;
+    }
+
+    .subtitle {
+        text-align: center;
+        color: #cbd5e1;
+        margin-bottom: 25px;
+    }
+
+    .main {
+        display: flex;
+        gap: 30px;
+        justify-content: center;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+
+    .canvas-box {
+        text-align: center;
+    }
+
+    canvas {
+        width: 350px;
+        height: 350px;
+        max-width: 80vw;
+        max-height: 80vw;
+        background: black;
+        border-radius: 15px;
+        cursor: crosshair;
+        touch-action: none;
+        border: 3px solid #64748b;
+    }
+
+    .result {
+        width: 300px;
+        text-align: center;
+    }
+
+    .number {
+        font-size: 100px;
+        font-weight: bold;
+        margin: 10px;
+        color: #60a5fa;
+    }
+
+    .confidence {
+        font-size: 20px;
+        margin-bottom: 20px;
+    }
+
+    .bar {
+        margin: 8px 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .label {
+        width: 20px;
+    }
+
+    .bar-bg {
+        flex: 1;
+        height: 18px;
+        background: #334155;
+        border-radius: 10px;
+        overflow: hidden;
+    }
+
+    .bar-fill {
+        height: 100%;
+        width: 0%;
+        background: #3b82f6;
+        transition: width 0.2s;
+    }
+
+    button {
+        border: none;
+        padding: 13px 25px;
+        margin-top: 20px;
+        border-radius: 12px;
+        font-size: 17px;
+        font-weight: bold;
+        cursor: pointer;
+        background: #3b82f6;
+        color: white;
+        transition: 0.2s;
+    }
+
+    button:hover {
+        transform: translateY(-2px);
+        background: #2563eb;
+    }
+
+    .status {
+        text-align: center;
+        margin-top: 20px;
+        color: #94a3b8;
+    }
+
+    @media (max-width: 600px) {
+        .container {
+            padding: 20px;
+        }
+
+        canvas {
+            width: 280px;
+            height: 280px;
+        }
+
+        .result {
+            width: 100%;
+        }
+    }
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+    <h1>🤖 AI 手寫數字辨識</h1>
+
+    <div class="subtitle">
+        在下面寫一個 0～9 的數字，讓 AI 猜猜看你寫的是什麼
+    </div>
+
+    <div class="main">
+
+        <div class="canvas-box">
+            <canvas id="canvas" width="280" height="280"></canvas>
+            <br>
+            <button id="clearBtn">🗑️ 清除</button>
+        </div>
+
+        <div class="result">
+
+            <div>AI 判斷結果</div>
+
+            <div class="number" id="resultNumber">?</div>
+
+            <div class="confidence">
+                信心度：<span id="confidence">0%</span>
+            </div>
+
+            <div id="bars"></div>
+
+        </div>
+
+    </div>
+
+    <div class="status" id="status">
+        AI 模型載入中...
+    </div>
+
+</div>
+
+<script>
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const resultNumber = document.getElementById("resultNumber");
+const confidence = document.getElementById("confidence");
+const status = document.getElementById("status");
+const bars = document.getElementById("bars");
+
+let model = null;
+let drawing = false;
+
+// -----------------------------
+// 畫布設定
+// -----------------------------
+
+ctx.fillStyle = "black";
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+ctx.strokeStyle = "white";
+ctx.lineWidth = 22;
+ctx.lineCap = "round";
+ctx.lineJoin = "round";
+
+// -----------------------------
+// 滑鼠 / 觸控
+// -----------------------------
+
+function getPosition(e) {
+
+    const rect = canvas.getBoundingClientRect();
+
+    let clientX;
+    let clientY;
+
+    if (e.touches) {
+        clientX = e.touches[0].clientX;
+        clientY = e.touches[0].clientY;
+    } else {
+        clientX = e.clientX;
+        clientY = e.clientY;
+    }
+
+    return {
+        x: (clientX - rect.left) * canvas.width / rect.width,
+        y: (clientY - rect.top) * canvas.height / rect.height
+    };
+}
+
+function startDrawing(e) {
+
+    e.preventDefault();
+
+    drawing = true;
+
+    const pos = getPosition(e);
+
+    ctx.beginPath();
+    ctx.moveTo(pos.x, pos.y);
+}
+
+function draw(e) {
+
+    if (!drawing) return;
+
+    e.preventDefault();
+
+    const pos = getPosition(e);
+
+    ctx.lineTo(pos.x, pos.y);
+    ctx.stroke();
+
+}
+
+function stopDrawing() {
+
+    if (!drawing) return;
+
+    drawing = false;
+
+    recognize();
+
+}
+
+canvas.addEventListener("mousedown", startDrawing);
+canvas.addEventListener("mousemove", draw);
+canvas.addEventListener("mouseup", stopDrawing);
+canvas.addEventListener("mouseleave", stopDrawing);
+
+canvas.addEventListener("touchstart", startDrawing);
+canvas.addEventListener("touchmove", draw);
+canvas.addEventListener("touchend", stopDrawing);
+
+// -----------------------------
+// 清除
+// -----------------------------
+
+document.getElementById("clearBtn").onclick = function() {
+
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    resultNumber.textContent = "?";
+    confidence.textContent = "0%";
+
+    document.querySelectorAll(".bar-fill").forEach(bar => {
+        bar.style.width = "0%";
+    });
+
+};
+
+// -----------------------------
+// 建立機率條
+// -----------------------------
+
+for (let i = 0; i < 10; i++) {
+
+    bars.innerHTML += `
+        <div class="bar">
+            <div class="label">${i}</div>
+
+            <div class="bar-bg">
+                <div class="bar-fill" id="bar${i}"></div>
+            </div>
+
+            <div id="percent${i}" style="width:45px">
+                0%
+            </div>
+        </div>
+    `;
+
+}
+
+// -----------------------------
+// AI 模型
+// -----------------------------
+
+async function loadAI() {
+
+    try {
+
+        /*
+         * MNIST 手寫數字辨識模型
+         */
+
+        const MODEL_URL =
+            "https://storage.googleapis.com/tfjs-models/tfjs/mnist_transfer_cnn_v1/model.json";
+
+        model = await tf.loadLayersModel(MODEL_URL);
+
+        status.textContent = "✅ AI 已準備完成，請開始寫數字！";
+
+    } catch (error) {
+
+        console.error(error);
+
+        status.textContent =
+            "❌ AI 模型載入失敗，請確認網路連線。";
+
+    }
+
+}
+
+// -----------------------------
+// AI 辨識
+// -----------------------------
+
+async function recognize() {
+
+    if (!model) return;
+
+    const imageData = ctx.getImageData(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+    );
+
+    const input = tf.tidy(() => {
+
+        let tensor = tf.browser.fromPixels(imageData, 1);
+
+        // 280 × 280 → 28 × 28
+        tensor = tf.image.resizeBilinear(
+            tensor,
+            [28, 28]
+        );
+
+        // 0～255 → 0～1
+        tensor = tensor.toFloat().div(255);
+
+        // MNIST 使用 [1, 28, 28, 1]
+        tensor = tensor.expandDims(0);
+
+        return tensor;
+
+    });
+
+    const prediction = model.predict(input);
+
+    const probabilities = await prediction.data();
+
+    let maxIndex = 0;
+
+    for (let i = 1; i < probabilities.length; i++) {
+
+        if (probabilities[i] > probabilities[maxIndex]) {
+            maxIndex = i;
+        }
+
+    }
+
+    const confidenceValue =
+        probabilities[maxIndex] * 100;
+
+    resultNumber.textContent = maxIndex;
+
+    confidence.textContent =
+        confidenceValue.toFixed(1) + "%";
+
+    for (let i = 0; i < 10; i++) {
+
+        const value =
+            probabilities[i] * 100;
+
+        document.getElementById(`bar${i}`)
+            .style.width = value + "%";
+
+        document.getElementById(`percent${i}`)
+            .textContent = value.toFixed(1) + "%";
+
+    }
+
+    input.dispose();
+    prediction.dispose();
+
+}
+
+// 啟動 AI
+loadAI();
+
+</script>
+
+</body>
+</html>
